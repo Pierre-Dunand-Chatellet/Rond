@@ -1,0 +1,111 @@
+name: Compiler et essayer
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: cargo test --release
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Tests
+        run: cargo test --release
+      - name: Compiler
+        run: cargo build --release
+      - name: Ouvrir l'appli sur un écran virtuel et la capturer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libxkbcommon-x11-0
+          export LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a -s "-screen 0 1280x800x24" timeout 60 target/release/Rond --capture "$PWD/linux.png" 1000 720
+          ls -la linux.png
+      - name: Paquet
+        run: |
+          mkdir paquet
+          cp target/release/Rond paquet/Rond
+          cp assets/icon256.png paquet/rond.png
+          chmod +x paquet/Rond
+          tar -C paquet -czf Rond-linux-x86_64.tar.gz Rond rond.png
+          ls -la Rond-linux-x86_64.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux
+          path: |
+            Rond-linux-x86_64.tar.gz
+            linux.png
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Tests
+        run: cargo test --release
+      - name: Compiler (Apple Silicon et Intel)
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p Rond.app/Contents/MacOS Rond.app/Contents/Resources
+          lipo -create -output Rond.app/Contents/MacOS/Rond target/aarch64-apple-darwin/release/Rond target/x86_64-apple-darwin/release/Rond
+          lipo -info Rond.app/Contents/MacOS/Rond
+      - name: Faire l'application (.app) avec son icône
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
+          mkdir icone.iconset
+          for s in 16 32 64 128 256; do sips -z $s $s assets/icon256.png --out icone.iconset/icon_${s}x${s}.png; done
+          cp icone.iconset/icon_32x32.png icone.iconset/icon_16x16@2x.png
+          cp icone.iconset/icon_64x64.png icone.iconset/icon_32x32@2x.png
+          cp icone.iconset/icon_256x256.png icone.iconset/icon_128x128@2x.png
+          iconutil -c icns icone.iconset -o Rond.app/Contents/Resources/Rond.icns
+          cat > Rond.app/Contents/Info.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Rond</string>
+            <key>CFBundleDisplayName</key><string>Rond</string>
+            <key>CFBundleIdentifier</key><string>fr.dunandchatellet.rond</string>
+            <key>CFBundleExecutable</key><string>Rond</string>
+            <key>CFBundleIconFile</key><string>Rond</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$VERSION</string>
+            <key>CFBundleVersion</key><string>$VERSION</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>LSApplicationCategoryType</key><string>public.app-category.education</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          codesign --force --deep -s - Rond.app
+          codesign -dv Rond.app 2>&1 | head -5
+      - name: Ouvrir l'appli et la capturer
+        run: |
+          Rond.app/Contents/MacOS/Rond --capture "$PWD/macos.png" 1000 720 &
+          pid=$!
+          for i in $(seq 1 60); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+          kill $pid 2>/dev/null || true
+          ls -la macos.png
+      - name: Paquet
+        run: |
+          ditto -c -k --keepParent Rond.app Rond-macos.zip
+          ls -la Rond-macos.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos
+          path: |
+            Rond-macos.zip
+            macos.png
